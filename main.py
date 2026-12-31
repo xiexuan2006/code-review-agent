@@ -1,4 +1,7 @@
-"""CLI 入口：命令行方式与代码审查 Agent 对话。"""
+"""CLI 入口：命令行方式与代码审查 Agent 对话。
+
+优化点：实时打印工具调用进度（不再长时间无反馈）；异常兜底更宽，REPL 不中断。
+"""
 import sys
 
 from factory import create_agent
@@ -16,6 +19,10 @@ def main():
     except ValueError as e:
         print(f"\n初始化失败: {e}")
         sys.exit(1)
+
+    def on_step(stage, detail):
+        if stage == "tool_call":
+            print(f"  🔧 {detail[:200]}", flush=True)
 
     while True:
         try:
@@ -35,10 +42,12 @@ def main():
 
         print("\nAgent 思考中...\n")
         try:
-            answer = agent.run(user_input)
+            answer = agent.run(user_input, on_step=on_step)
             print(answer)
-        except RuntimeError as e:
-            print(f"[错误] {e}")
+        except KeyboardInterrupt:
+            print("\n[已中断本次回答]")
+        except Exception as e:  # noqa: BLE001 - REPL 兜底，保持会话可用
+            print(f"[错误] {type(e).__name__}: {e}")
 
 
 if __name__ == "__main__":

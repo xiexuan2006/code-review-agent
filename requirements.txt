@@ -1,3 +1,5 @@
+# 运行时依赖（冒烟测试 test_smoke.py 零依赖，无需先安装这些）
 openai>=1.30.0
+# Web 界面：兼容 4.x / 5.x / 6.x（已在 6.34 验证；type 参数按版本自适应）
 gradio>=4.36.0
 python-dotenv>=1.0.0

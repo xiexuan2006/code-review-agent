@@ -1,6 +1,7 @@
-"""冒烟测试：验证工具系统与记忆模块（不依赖 API Key）。
+"""冒烟测试：验证工具系统、记忆模块与安全边界（零第三方依赖，无需 API Key）。
 
-运行: .venv/Scripts/python.exe test_smoke.py
+运行: python test_smoke.py
+（openai 为延迟导入，未安装也能跑全部离线用例）
 """
 import sys
 import io
@@ -100,4 +101,57 @@ assert agent.run("测试") == "最终回答"
 agent.reset()
 print("[通过] Agent 循环（Mock LLM）")
 
-print("\n全部 11 项冒烟测试通过 ✔")
+# 12. 执行沙箱：敏感环境变量不传入子进程
+import os
+import tempfile
+
+os.environ["DASHSCOPE_API_KEY"] = "sk-smoke-test-secret"
+r6 = reg.execute("run_python_code", '{"code": "import os; print(os.environ.get(\'DASHSCOPE_API_KEY\', \'<absent>\'))"}')
+assert "<absent>" in r6 and "sk-smoke-test-secret" not in r6, f"环境变量泄露: {r6}"
+print("[通过] 执行沙箱环境变量净化")
+
+# 13. 执行沙箱：高频输出被限流，不会撑爆内存/上下文
+r7 = reg.execute("run_python_code", '{"code": "print(\'x\' * 100000)"}')
+assert len(r7) < 8000, f"输出未被截断: {len(r7)} 字符"
+print("[通过] 执行沙箱输出限流")
+
+# 14. 文件工具：路径白名单拦截越界读取
+with tempfile.TemporaryDirectory() as outside:
+    secret = os.path.join(outside, "secret.py")
+    with open(secret, "w", encoding="utf-8") as f:
+        f.write("KEY = 1")
+    jailed = ReadFileTool(allowed_roots=[os.path.abspath(".")])
+    r8 = jailed.execute(secret)
+    assert r8.startswith("错误") and "允许范围" in r8, f"越界读取未被拦截: {r8}"
+    jailed_list = ListFilesTool(allowed_roots=[os.path.abspath(".")])
+    r8b = jailed_list.execute(outside)
+    assert r8b.startswith("错误"), f"越界列目录未被拦截: {r8b}"
+print("[通过] 文件工具路径白名单")
+
+# 15. read_file 分页读取
+paged = ReadFileTool()
+r9 = paged.execute("examples/buggy_demo.py", start_line=1, max_lines=5)
+assert "   1 |" in r9 and "   6 |" not in r9 and "start_line=6" in r9
+r9b = paged.execute("examples/buggy_demo.py", start_line=6, max_lines=5)
+assert "   6 |" in r9b
+print("[通过] read_file 分页读取")
+
+# 16. Memory：token 预算裁剪 + 当前轮完整保留 + 协议合法
+m3 = Memory(system_prompt="sys", max_messages=100, max_tokens=200)
+m3.add({"role": "user", "content": "旧问题" + "长" * 3000})
+m3.add({"role": "assistant", "content": "旧回答" + "长" * 3000})
+m3.add({"role": "user", "content": "当前问题"})
+msgs3 = m3.get_messages()
+assert msgs3[0]["role"] == "system"
+assert msgs3[-1]["content"] == "当前问题"
+assert sum(len(m.get("content") or "") for m in msgs3) < 4000, "token 预算裁剪未生效"
+assert msgs3[1]["role"] == "user"
+print("[通过] Memory token 预算裁剪")
+
+# 17. Memory：超长工具结果入库截断
+m4 = Memory(system_prompt="sys")
+m4.add({"role": "tool", "tool_call_id": "1", "content": "a" * 50000})
+assert len(m4.history[-1]["content"]) < 25000 and "截断" in m4.history[-1]["content"]
+print("[通过] Memory 工具结果截断")
+
+print("\n全部 17 项冒烟测试通过 ✔")
